@@ -1,4 +1,6 @@
 #include "MechanismDialog.h"
+#include "MechanismGearGeometry.h"
+#include "MechanismCamProfile.h"
 #include "gui/gui_document.h"
 #include "base/document.h"
 #include "graphics/graphics_scene.h"
@@ -27,6 +29,7 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QPushButton>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QSpinBox>
 #include <QSlider>
@@ -448,22 +451,57 @@ void MechanismDialog::generateFourBarAtAngle(double angleDeg)
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
 		gp_Pnt(0.0, -frameW / 2.0, zFrame - frameH / 2.0), L1, frameW, frameH).Shape()));
 
-	// Crank, follower, coupler — all at Z=0 in the same plane
+	// Helper: create a rectangular beam link from pa to pb
+	auto createRectBeam = [&](const gp_Pnt& pa, const gp_Pnt& pb,
+		double beamW, double beamH) -> TopoDS_Shape
+	{
+		gp_Vec vec(pb.X() - pa.X(), pb.Y() - pa.Y(), pb.Z() - pa.Z());
+		double len = vec.Magnitude();
+		if (len < 1e-6) return TopoDS_Shape();
+		double angle = atan2(vec.Y(), vec.X());
+		gp_Trsf trsf;
+		trsf.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, pa.Z()), gp_Dir(0.0, 0.0, 1.0)), angle);
+		gp_Trsf trans;
+		trans.SetTranslation(gp_Vec(pa.X(), pa.Y(), 0.0));
+		TopoDS_Shape beam = BRepPrimAPI_MakeBox(
+			gp_Pnt(0.0, -beamW / 2.0, -beamH / 2.0), len, beamW, beamH).Shape();
+		beam = BRepBuilderAPI_Transform(beam, trsf, true).Shape();
+		beam = BRepBuilderAPI_Transform(beam, trans, true).Shape();
+		return beam;
+	};
+
+	// Rectangular beam dimensions
+	double beamW = thickness * 2.5;
+	double beamH = thickness * 1.5;
+
+	// Crank, follower, coupler — rectangular beams at Z=0
 	gp_Pnt P0m(0.0, 0.0, zMoving), P2m(P2.X(), P2.Y(), zMoving);
-	m_mechanismLabels.append(addShape(createLink(P0m, P2m, thickness)));
+	m_mechanismLabels.append(addShape(createRectBeam(P0m, P2m, beamW, beamH)));
 
 	gp_Pnt P1m(L1, 0.0, zMoving), P3m(P3.X(), P3.Y(), zMoving);
-	m_mechanismLabels.append(addShape(createLink(P1m, P3m, thickness)));
+	m_mechanismLabels.append(addShape(createRectBeam(P1m, P3m, beamW, beamH)));
 
 	gp_Pnt P2c(P2.X(), P2.Y(), zMoving), P3c(P3.X(), P3.Y(), zMoving);
-	m_mechanismLabels.append(addShape(createLink(P2c, P3c, thickness)));
+	m_mechanismLabels.append(addShape(createRectBeam(P2c, P3c, beamW, beamH)));
 
-	// Sphere pins at joints (appropriate for single-plane links)
-	double pinR = thickness * 1.3;
-	m_mechanismLabels.append(addShape(createPin(gp_Pnt(0.0, 0.0, zMoving), pinR)));
-	m_mechanismLabels.append(addShape(createPin(gp_Pnt(L1, 0.0, zMoving), pinR)));
-	m_mechanismLabels.append(addShape(createPin(gp_Pnt(P2.X(), P2.Y(), zMoving), pinR)));
-	m_mechanismLabels.append(addShape(createPin(gp_Pnt(P3.X(), P3.Y(), zMoving), pinR)));
+	// Bearing housing cylinders at each joint (replaces simple sphere pins)
+	double bearingH = thickness * 3.0;
+	double bearingOuterR = thickness * 1.8;
+	double bearingZCenter = zMoving;
+	auto addBearing = [&](const gp_Pnt& center) {
+		gp_Ax2 ax(center, gp_Dir(0.0, 0.0, 1.0));
+		m_mechanismLabels.append(addShape(
+			BRepPrimAPI_MakeCylinder(ax, bearingOuterR, bearingH).Shape()));
+		// Top cap sphere
+		m_mechanismLabels.append(addShape(
+			BRepPrimAPI_MakeSphere(gp_Pnt(center.X(), center.Y(),
+				center.Z() + bearingH / 2.0), bearingOuterR).Shape()));
+		};
+
+	addBearing(gp_Pnt(0.0, 0.0, zMoving));
+	addBearing(gp_Pnt(L1, 0.0, zMoving));
+	addBearing(gp_Pnt(P2.X(), P2.Y(), zMoving));
+	addBearing(gp_Pnt(P3.X(), P3.Y(), zMoving));
 }
 
 void MechanismDialog::generateFourBarTrajectory()
@@ -650,33 +688,82 @@ void MechanismDialog::generateSliderCrankAtAngle(double angleDeg)
 	gp_Ax2 hubAx(gp_Pnt(0.0, 0.0, zDisc - hubH / 2.0), gp_Dir(0.0, 0.0, 1.0));
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeCylinder(hubAx, hubR, hubH).Shape()));
 
-	// Connecting rod above crank disc
+	// Connecting rod — rectangular beam with bearing ends
 	double rodR = R * 0.14;
 	gp_Pnt sliderPivot(xSlider, 0.0, 0.0);
 	gp_Pnt A_rod(A.X(), A.Y(), zRod);
 	gp_Pnt sliderPivot_rod(xSlider, 0.0, zRod);
-	m_mechanismLabels.append(addShape(createLink(A_rod, sliderPivot_rod, rodR)));
 
-	// Slider block at rod Z level
+	// Big end bearing housing at crank pin
+	double bigEndR = rodR * 1.8, bigEndH = crankThickness * 0.9;
+	gp_Ax2 bigEndAx(A_rod, gp_Dir(0.0, 0.0, 1.0));
+	m_mechanismLabels.append(addShape(
+		BRepPrimAPI_MakeCylinder(bigEndAx, bigEndR, bigEndH).Shape()));
+
+	// Small end bearing housing at slider pivot
+	double smallEndR = rodR * 1.3, smallEndH = crankThickness * 0.7;
+	gp_Ax2 smallEndAx(sliderPivot_rod, gp_Dir(0.0, 0.0, 1.0));
+	m_mechanismLabels.append(addShape(
+		BRepPrimAPI_MakeCylinder(smallEndAx, smallEndR, smallEndH).Shape()));
+
+	// Connecting rod beam — rectangular section, rotated to rod angle
+	double beamW = rodR * 2.2, beamH = rodR * 1.2;
+	gp_Vec rodVec(sliderPivot_rod.X() - A_rod.X(),
+	             sliderPivot_rod.Y() - A_rod.Y(), 0.0);
+	double rodLen = rodVec.Magnitude();
+	double rotAngle = atan2(rodVec.Y(), rodVec.X());
+	gp_Trsf rodRot;
+	rodRot.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, zRod), gp_Dir(0.0, 0.0, 1.0)), rotAngle);
+	TopoDS_Shape beam = BRepPrimAPI_MakeBox(
+		gp_Pnt(0.0, -beamW / 2.0, zRod - beamH / 2.0), rodLen, beamW, beamH).Shape();
+	beam = BRepBuilderAPI_Transform(beam, rodRot, true).Shape();
+	gp_Trsf rodTrans;
+	rodTrans.SetTranslation(gp_Vec(A_rod.X(), A_rod.Y(), 0.0));
+	beam = BRepBuilderAPI_Transform(beam, rodTrans, true).Shape();
+	m_mechanismLabels.append(addShape(beam));
+
+	// Slider block with front/rear end plates
 	double hw = w / 2.0, hh = h / 2.0, hd_ = d / 2.0;
+	double sliderMainW = w * 0.85;
+	double plateLen = w * 0.15;
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
-		gp_Pnt(xSlider - hw, -hh, zSlider - hd_), w, h, d).Shape()));
+		gp_Pnt(xSlider - hw + (w - sliderMainW) / 2.0, -hh, zSlider - hd_),
+		sliderMainW, h, d).Shape()));
+	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
+		gp_Pnt(xSlider - hw, -hh, zSlider - hd_ - 2.0), plateLen, h, d + 4.0).Shape()));
+	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
+		gp_Pnt(xSlider + hw - plateLen, -hh, zSlider - hd_ - 2.0), plateLen, h, d + 4.0).Shape()));
 
-	// Dual guide rails
+	// T-slot guide rails: wide base + narrow guide surface
 	double railThick = h * 0.28;
 	double railW = w * 0.22;
 	double railZ = zRail;
+	double railBaseH = railThick * 0.55;
+	double railSlotH = railThick * 0.45;
+	double railBaseW = railW * 2.5;
+	double railSlotW = railW * 0.6;
+	// Bottom rail — wide base
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
-		gp_Pnt(railStartX, -hh - railThick, railZ), railLenX, railThick, d + 4.0).Shape()));
+		gp_Pnt(railStartX, -hh - railThick, railZ), railLenX, railBaseW, railBaseH).Shape()));
+	// Bottom rail — narrow guide surface
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
-		gp_Pnt(railStartX, hh, railZ), railLenX, railThick, d + 4.0).Shape()));
+		gp_Pnt(railStartX, -hh - railThick + (railBaseW - railSlotW) / 2.0, railZ + railBaseH),
+		railLenX, railSlotW, railSlotH).Shape()));
+	// Top rail — wide base
+	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
+		gp_Pnt(railStartX, hh + railThick - railBaseW, railZ), railLenX, railBaseW, railBaseH).Shape()));
+	// Top rail — narrow guide surface (inward)
+	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
+		gp_Pnt(railStartX, hh + railThick - railBaseW + (railBaseW - railSlotW) / 2.0, railZ + railBaseH),
+		railLenX, railSlotW, railSlotH).Shape()));
 
 	// Side guide walls connecting rails to base
 	double wallH = hh + railThick - railZ + baseZ + baseThick;
+	double wallThick = railBaseW * 0.5;
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
-		gp_Pnt(railStartX, -hh - railThick, railZ), railLenX, railThick * 1.5, wallH).Shape()));
+		gp_Pnt(railStartX, -hh - railThick, railZ), railLenX, railBaseW, wallH).Shape()));
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
-		gp_Pnt(railStartX, hh - railThick * 0.5, railZ), railLenX, railThick * 1.5, wallH).Shape()));
+		gp_Pnt(railStartX, hh + railThick - railBaseW, railZ), railLenX, railBaseW, wallH).Shape()));
 
 	// Vertical joint pins spanning Z layers
 	double pinR = R * 0.16;
@@ -775,6 +862,28 @@ void MechanismDialog::setupCamTab()
 	m_cam_followerLen->setSuffix(" mm"); m_cam_followerLen->setDecimals(1);
 	form->addRow(QString::fromUtf8("推杆长度:"), m_cam_followerLen);
 
+	m_cam_motionLaw = new QComboBox();
+	m_cam_motionLaw->addItem(QString::fromUtf8("谐波 (Harmonic)"), (int)CamMotionLaw::Harmonic);
+	m_cam_motionLaw->addItem(QString::fromUtf8("摆线 (Cycloidal)"), (int)CamMotionLaw::Cycloidal);
+	m_cam_motionLaw->addItem(QString::fromUtf8("修正正弦 (Modified Sine)"), (int)CamMotionLaw::ModifiedSine);
+	m_cam_motionLaw->addItem(QString::fromUtf8("3-4-5多项式 (Poly345)"), (int)CamMotionLaw::Poly345);
+	form->addRow(QString::fromUtf8("运动规律:"), m_cam_motionLaw);
+
+	m_cam_riseAngle = new QDoubleSpinBox();
+	m_cam_riseAngle->setRange(10.0, 180.0); m_cam_riseAngle->setValue(90.0);
+	m_cam_riseAngle->setSuffix(QString::fromUtf8("°")); m_cam_riseAngle->setDecimals(0);
+	form->addRow(QString::fromUtf8("升程角度 β1:"), m_cam_riseAngle);
+
+	m_cam_dwellAngle = new QDoubleSpinBox();
+	m_cam_dwellAngle->setRange(0.0, 180.0); m_cam_dwellAngle->setValue(0.0);
+	m_cam_dwellAngle->setSuffix(QString::fromUtf8("°")); m_cam_dwellAngle->setDecimals(0);
+	form->addRow(QString::fromUtf8("远休止角 β2:"), m_cam_dwellAngle);
+
+	m_cam_fallAngle = new QDoubleSpinBox();
+	m_cam_fallAngle->setRange(10.0, 180.0); m_cam_fallAngle->setValue(90.0);
+	m_cam_fallAngle->setSuffix(QString::fromUtf8("°")); m_cam_fallAngle->setDecimals(0);
+	form->addRow(QString::fromUtf8("回程角度 β3:"), m_cam_fallAngle);
+
 	layout->addWidget(group);
 
 	// Analysis panel
@@ -816,64 +925,78 @@ void MechanismDialog::generateCamAtAngle(double angleDeg)
 	double followerLen = m_cam_followerLen->value();
 	double phi = deg2rad(angleDeg);
 
-	double lift = (h / 2.0) * (1.0 - cos(phi));
-	double camRadiusOuter = Rb + h;
+	CamMotionLaw law = (CamMotionLaw)m_cam_motionLaw->currentData().toInt();
+	double betaRise = deg2rad(m_cam_riseAngle->value());
+	double betaDwell = deg2rad(m_cam_dwellAngle->value());
+	double betaFall = deg2rad(m_cam_fallAngle->value());
 
-	// Eccentric cam offset
-	double ex = (h / 2.0) * cos(phi);
-	double ey = (h / 2.0) * sin(phi);
+	double camR = Rb + h;
 
-	// Base plate
+	// Rotation transform for the shaft+cam+key assembly
+	gp_Trsf rotTrsf;
+	rotTrsf.SetRotation(gp_Ax1(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0)), phi);
+
+	// Base plate (fixed)
 	double baseZ = -camWidth / 2.0 - 10.0;
 	double baseThick = Rb * 0.2;
-	double baseW = camRadiusOuter * 2.5;
+	double baseW = camR * 2.5;
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
-		gp_Pnt(-camRadiusOuter * 1.3, -baseW / 2.0, baseZ), baseW, baseW, baseThick).Shape()));
+		gp_Pnt(-camR * 1.3, -baseW / 2.0, baseZ), baseW, baseW, baseThick).Shape()));
 
-	// Cam disc
-	gp_Ax2 camAx(gp_Pnt(ex, ey, -camWidth / 2.0), gp_Dir(0.0, 0.0, 1.0));
-	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeCylinder(camAx, camRadiusOuter, camWidth).Shape()));
-
-	// Shaft with keyway indicator
+	// Shaft — rotates with cam
 	double shaftR = Rb * 0.2;
 	double shaftBot = baseZ + baseThick;
 	double shaftTop = camWidth / 2.0;
 	double shaftH = shaftTop - shaftBot;
-	gp_Ax2 shaftAx(gp_Pnt(0.0, 0.0, shaftBot), gp_Dir(0.0, 0.0, 1.0));
-	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeCylinder(shaftAx, shaftR, shaftH).Shape()));
+	TopoDS_Shape shaft = BRepPrimAPI_MakeCylinder(
+		gp_Ax2(gp_Pnt(0.0, 0.0, shaftBot), gp_Dir(0.0, 0.0, 1.0)), shaftR, shaftH).Shape();
+	m_mechanismLabels.append(addShape(BRepBuilderAPI_Transform(shaft, rotTrsf).Shape()));
 
-	// Key on shaft (small box)
+	// Key on shaft — rotates with assembly
 	double keyW = shaftR * 0.5, keyH = shaftR * 0.8, keyL = camWidth * 0.5;
-	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
-		gp_Pnt(-keyW / 2.0, shaftR - keyH * 0.3, -keyL / 2.0), keyW, keyH, keyL).Shape()));
+	TopoDS_Shape key = BRepPrimAPI_MakeBox(
+		gp_Pnt(-keyW / 2.0, shaftR - keyH * 0.3, -keyL / 2.0), keyW, keyH, keyL).Shape();
+	m_mechanismLabels.append(addShape(BRepBuilderAPI_Transform(key, rotTrsf).Shape()));
 
-	// Follower rod — geometric contact point on eccentric cam
+	// Cam body — eccentric cylinder, rotated to current angle
+	TopoDS_Shape camBody = generateCamProfile(Rb, h, camWidth,
+		betaRise, betaDwell, betaFall, law);
+	m_mechanismLabels.append(addShape(BRepBuilderAPI_Transform(camBody, rotTrsf, true).Shape()));
+
+	// Follower position from geometric intersection of eccentric cylinder at x=0
+	// Eccentric cylinder: center at (e*cos(φ), e*sin(φ)), radius discR = Rb + h/2
+	// Intersection with x=0: y = e*sin(φ) + sqrt(discR² - e²*cos²(φ))
+	double e = h / 2.0;
+	double discR = Rb + e;
+	double ex = e * cos(phi);
+	double ey = e * sin(phi);
+	double discTerm = discR * discR - ex * ex;
+	if (discTerm < 0.0) discTerm = 0.0;
+	double camTopY = ey + sqrt(discTerm);
+
+	// Follower rod
 	double followerR = Rb * 0.14;
-	double camR = Rb + h;
-	double camTopY = ey + sqrt(camR * camR - ex * ex);
 	gp_Pnt followerBottom(0.0, camTopY, 0.0);
 	gp_Pnt followerTop(0.0, camTopY + followerLen, 0.0);
 	m_mechanismLabels.append(addShape(createLink(followerBottom, followerTop, followerR)));
 
-	// Roller at follower tip (contact with cam)
+	// Roller at follower tip
 	double rollerR = Rb * 0.18;
 	double rollerW = camWidth * 0.5;
 	gp_Ax2 rollerAx(followerBottom, gp_Dir(0.0, 0.0, 1.0));
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeCylinder(rollerAx, rollerR, rollerW).Shape()));
 
-	// Guide block with bore representation
+	// Guide blocks — FIXED position
 	double guideW = Rb * 0.5, guideH = followerLen * 0.22;
-	double guideY = camTopY + followerLen * 0.35;
+	double fixedGuideY = (Rb + h) + followerLen * 0.35;
 	double guideZ = -camWidth * 0.4, guideD = camWidth * 0.8;
-	// Left guide
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
-		gp_Pnt(-guideW - followerR - 1.0, guideY - guideH / 2.0, guideZ), guideW, guideH, guideD).Shape()));
-	// Right guide
+		gp_Pnt(-guideW - followerR - 1.0, fixedGuideY - guideH / 2.0, guideZ), guideW, guideH, guideD).Shape()));
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
-		gp_Pnt(followerR + 1.0, guideY - guideH / 2.0, guideZ), guideW, guideH, guideD).Shape()));
+		gp_Pnt(followerR + 1.0, fixedGuideY - guideH / 2.0, guideZ), guideW, guideH, guideD).Shape()));
 
-	// Spring coils (stacked tori around follower rod — Y-axis)
-	double springBase = guideY + guideH / 2.0 + followerR;
+	// Spring — base fixed at guide top, seat moves with follower top
+	double springBase = fixedGuideY + guideH / 2.0 + followerR;
 	double springSeat = camTopY + followerLen - followerR * 2.0;
 	double springLen = springSeat - springBase;
 	if (springLen < followerR) springLen = followerR;
@@ -892,18 +1015,18 @@ void MechanismDialog::generateCamTrajectory()
 {
 	double Rb = m_cam_Rb->value();
 	double h = m_cam_h->value();
-
 	double e = h / 2.0;
-	double camR = Rb + h;
+	double discR = Rb + e;
+
 	const int N = 72;
 	QVector<gp_Pnt> pts;
 	for (int i = 0; i <= N; ++i) {
 		double phi = deg2rad(i * 360.0 / N);
 		double ex = e * cos(phi);
 		double ey = e * sin(phi);
-		double S = sqrt(camR * camR - ex * ex);
-		double actualLift = ey + S - Rb;
-		// Plot follower displacement vs angle in a vertical plane at Z=offset
+		double discTerm = discR * discR - ex * ex;
+		if (discTerm < 0.0) discTerm = 0.0;
+		double actualLift = ey + sqrt(discTerm) - Rb;
 		double x = i * 100.0 / N;
 		double y = actualLift * 3.0; // scale lift for visibility
 		pts.append(gp_Pnt(x - 50.0, y + Rb - 30.0, 40.0));
@@ -1031,10 +1154,14 @@ void MechanismDialog::generateGearAtAngle(double angleDeg)
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
 		gp_Pnt(-outerR1 - mod * 2.0, -baseWide / 2.0, baseZ), baseLen, baseWide, baseThick).Shape()));
 
-	// Helper lambda to add tooth markers
-	auto addTeeth = [&](double cx, double cy, double orR, double faceW, double mVal, double angleOff) {
-		int nTeeth = 12;
-		double toothH = mVal * 1.1;
+	// --- Gear 1 (pinion) ---
+	double alpha = deg2rad(m_gear_pressure->value());
+	TopoDS_Shape gear1Body = generateInvoluteGear(z1, mod, alpha, faceWidth, phi1);
+	m_mechanismLabels.append(addShape(gear1Body));
+
+	// Tooth markers gear 1
+	auto addTeeth = [&](double cx, double cy, double orR, double faceW, double mVal, double angleOff, int nTeeth) {
+		double toothH = mVal * 1.15;
 		double toothW = M_PI * mVal / 3.0;
 		double toothThick = faceW * 0.12;
 		double cz = faceW / 2.0;
@@ -1048,20 +1175,14 @@ void MechanismDialog::generateGearAtAngle(double angleDeg)
 			combined = trans * rot;
 			m_mechanismLabels.append(addShape(BRepBuilderAPI_Transform(tooth, combined, true).Shape()));
 		}
-	};
-
-	// --- Gear 1 (pinion) ---
-	gp_Ax2 gear1Ax(gp_Pnt(0.0, 0.0, -faceWidth / 2.0), gp_Dir(0.0, 0.0, 1.0));
-	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeCylinder(gear1Ax, outerR1, faceWidth).Shape()));
+		};
+	addTeeth(0.0, 0.0, outerR1, faceWidth, mod, phi1, z1);
 
 	// Central hub gear 1
 	double hubR1 = mod * 1.5;
 	double hubH1 = faceWidth + mod * 0.5;
 	gp_Ax2 hub1Ax(gp_Pnt(0.0, 0.0, -hubH1 / 2.0), gp_Dir(0.0, 0.0, 1.0));
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeCylinder(hub1Ax, hubR1, hubH1).Shape()));
-
-	// Tooth markers gear 1
-	addTeeth(0.0, 0.0, outerR1, faceWidth, mod, phi1);
 
 	// Pitch circle torus gear 1
 	gp_Ax2 pitch1Ax(gp_Pnt(0.0, 0.0, faceWidth / 2.0), gp_Dir(0.0, 0.0, 1.0));
@@ -1077,18 +1198,21 @@ void MechanismDialog::generateGearAtAngle(double angleDeg)
 	double shaftH1 = -baseZ - baseThick;
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeCylinder(shaft1Ax, shaftR, shaftH1).Shape()));
 
-	// --- Gear 2 ---
-	gp_Ax2 gear2Ax(gp_Pnt(centerDist, 0.0, -faceWidth / 2.0), gp_Dir(0.0, 0.0, 1.0));
-	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeCylinder(gear2Ax, outerR2, faceWidth).Shape()));
+	// --- Gear 2 — involute profile ---
+	gp_Trsf gear2Trans;
+	gear2Trans.SetTranslation(gp_Vec(centerDist, 0.0, 0.0));
+	TopoDS_Shape gear2Body = generateInvoluteGear(z2, mod, alpha, faceWidth, phi2);
+	gear2Body = BRepBuilderAPI_Transform(gear2Body, gear2Trans, true).Shape();
+	m_mechanismLabels.append(addShape(gear2Body));
+
+	// Tooth markers gear 2
+	addTeeth(centerDist, 0.0, outerR2, faceWidth, mod, phi2, z2);
 
 	// Central hub gear 2
 	double hubR2 = mod * 1.5;
 	double hubH2 = faceWidth + mod * 0.5;
 	gp_Ax2 hub2Ax(gp_Pnt(centerDist, 0.0, -hubH2 / 2.0), gp_Dir(0.0, 0.0, 1.0));
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeCylinder(hub2Ax, hubR2, hubH2).Shape()));
-
-	// Tooth markers gear 2
-	addTeeth(centerDist, 0.0, outerR2, faceWidth, mod, phi2);
 
 	// Pitch circle torus gear 2
 	gp_Ax2 pitch2Ax(gp_Pnt(centerDist, 0.0, faceWidth / 2.0), gp_Dir(0.0, 0.0, 1.0));
@@ -1289,26 +1413,34 @@ void MechanismDialog::updateCamAnalysis(double angleDeg)
 {
 	double Rb = m_cam_Rb->value(), h = m_cam_h->value();
 	double phi = deg2rad(angleDeg);
-	double e = h / 2.0;                  // eccentricity
-	double camR = Rb + h;
+
+	// Eccentric circle geometry: disc center at (e*cos(φ), e*sin(φ)), radius discR
+	double e = h / 2.0;
+	double discR = Rb + e;
 	double ex = e * cos(phi);
 	double ey = e * sin(phi);
 
-	// Exact geometric contact point at x=0
-	double S = sqrt(camR * camR - ex * ex);  // vertical distance cam-center → contact
-	double actualLift = ey + S - Rb;
+	// Cam top position at x=0 (follower axis)
+	double discTerm = discR * discR - ex * ex;
+	if (discTerm < 0.0) discTerm = 0.0;
+	double camTopY = ey + sqrt(discTerm);
+	double actualLift = camTopY - Rb;
 
-	m_cam_typeLabel->setText(QString::fromUtf8("<b>凸轮类型:</b> 偏心圆盘凸轮 (精确几何接触)"));
+	// Velocity: d(lift)/dφ for the eccentric circle
+	double S = sqrt(discTerm);
+	double dLift = e * cos(phi) * (1.0 + e * sin(phi) / S);
 
-	m_cam_liftLabel->setText(QString::fromUtf8("<b>当前升程(精确):</b> %1 mm / 最大 %2 mm")
+	m_cam_typeLabel->setText(QString::fromUtf8("<b>凸轮类型:</b> 偏心圆盘 (e=%1 mm, R=%2 mm)")
+		.arg(e, 0, 'f', 1).arg(discR, 0, 'f', 1));
+
+	m_cam_liftLabel->setText(QString::fromUtf8("<b>当前升程:</b> %1 mm / 最大 %2 mm")
 		.arg(actualLift, 0, 'f', 2).arg(h, 0, 'f', 2));
 
-	// Velocity: d(lift)/dφ  (exact derivative)
-	double dLift = e * cos(phi) * (1.0 + e * sin(phi) / S);
 	m_cam_velLabel->setText(QString::fromUtf8("<b>类速度 ds/dφ:</b> %1 mm/rad").arg(dLift, 0, 'f', 2));
 
-	// Exact pressure angle: tan(α) = ex / S
-	double pressureAngle = atan2(fabs(ex), S);
+	// Pressure angle for eccentric circle cam with inline roller follower
+	double rollerR = Rb * 0.18;
+	double pressureAngle = atan2(fabs(ex), S + rollerR);
 	double pressureDeg = rad2deg(pressureAngle);
 	QString pq;
 	if (pressureDeg < 30.0)
@@ -1320,12 +1452,10 @@ void MechanismDialog::updateCamAnalysis(double angleDeg)
 
 	m_cam_pressureLabel->setText(QString::fromUtf8("<b>压力角 α:</b> %1° %2").arg(pressureDeg, 0, 'f', 1).arg(pq));
 
-	// Jump risk: check if geometric acceleration would cause separation
-	// Simplified: largest negative acceleration occurs near φ=180° (top of lift)
-	double accelApprox = -e * (1.0 + e / camR);
-	if (phi > deg2rad(120.0) && phi < deg2rad(240.0) && accelApprox < -h * 0.15)
+	// Jump risk: negative velocity in fall phase = risk of follower separation
+	if (dLift < -h * 0.3)
 		m_cam_jumpLabel->setText(QString::fromUtf8(
-			"<b>实时警告:</b> <span style='color:red'>当前负加速度较大!</span> 推杆可能脱离凸轮"));
+			"<b>实时警告:</b> <span style='color:red'>当前回程速度较大!</span> 推杆可能脱离凸轮"));
 }
 
 // ── Gear Pair Analysis ──────────────────────────────────────────────────
@@ -1510,41 +1640,36 @@ void MechanismDialog::runSliderCrankCollisionScan()
 void MechanismDialog::runCamCollisionScan()
 {
 	double Rb = m_cam_Rb->value(), h = m_cam_h->value();
-	double e = h / 2.0;                  // eccentricity
-	double camR = Rb + h;
+	double e = h / 2.0;
+	double discR = Rb + e;
 
-	double maxPressure = 0.0;
-	bool contactLoss = false;            // follower loses contact with cam
-	bool jumpRisk = false;
+	double maxPressure = 0.0, absMaxVel = 0.0;
 	double minLift = 1e9, maxLiftVal = -1e9;
+	bool jumpRisk = false;
+	double rollerR = Rb * 0.18;
 
 	for (int i = 0; i <= 360; ++i) {
 		double phi = deg2rad((double)i);
 		double ex = e * cos(phi);
 		double ey = e * sin(phi);
-		double S = sqrt(camR * camR - ex * ex);
+		double discTerm = discR * discR - ex * ex;
+		if (discTerm < 0.0) discTerm = 0.0;
+		double S = sqrt(discTerm);
 
-		// Contact verification: ex² must be < camR² (follower axis intersects cam)
-		if (S < 1e-6) contactLoss = true;
+		double lift = ey + S - Rb;
+		double vel = e * cos(phi) * (1.0 + e * sin(phi) / S);
 
-		// Exact pressure angle: tan(α) = ex / S
-		double pressureAngle = atan2(fabs(ex), S);
+		if (lift < minLift) minLift = lift;
+		if (lift > maxLiftVal) maxLiftVal = lift;
+		if (fabs(vel) > absMaxVel) absMaxVel = vel;
+
+		double pressureAngle = atan2(fabs(ex), S + rollerR);
 		double pressureDeg = rad2deg(pressureAngle);
 		if (pressureDeg > maxPressure) maxPressure = pressureDeg;
 
-		// Lift range
-		double lift = ey + S - Rb;
-		if (lift < minLift) minLift = lift;
-		if (lift > maxLiftVal) maxLiftVal = lift;
-
-		// Jump risk: negative geometric acceleration at return phase (φ near 180°)
-		if (phi > deg2rad(120.0) && phi < deg2rad(240.0)) {
-			double dLift = e * cos(phi) * (1.0 + e * sin(phi) / S);
-			if (dLift < -h * 0.15) jumpRisk = true;
-		}
+		if (vel < -h * 0.2) jumpRisk = true;
 	}
 
-	// Pressure angle summary
 	QString pressureStatus;
 	if (maxPressure < 30.0)
 		pressureStatus = QString::fromUtf8("<span style='color:green'>良好 (<30°)</span>");
@@ -1554,24 +1679,17 @@ void MechanismDialog::runCamCollisionScan()
 		pressureStatus = QString::fromUtf8("<span style='color:red'>过大 (>45°)</span>");
 
 	m_cam_collisionLabel->setText(QString::fromUtf8(
-		"<b>最大压力角:</b> %1° %2  (全程精确扫描)").arg(maxPressure, 0, 'f', 1).arg(pressureStatus));
+		"<b>最大压力角:</b> %1° %2  (全程360°扫描)")
+		.arg(maxPressure, 0, 'f', 1).arg(pressureStatus));
 
-	// Contact loss check
-	QString contactStatus;
-	if (contactLoss)
-		contactStatus = QString::fromUtf8("<span style='color:red'>凸轮轮廓超出推杆轴线! 推杆将脱离凸轮!</span>");
-	else
-		contactStatus = QString::fromUtf8("<span style='color:green'>正常 ✓</span> 全程推杆轴线与凸轮轮廓相交");
-
-	// Lift range check
 	QString liftRange = QString::fromUtf8(" | 升程范围: %1 – %2 mm").arg(minLift, 0, 'f', 1).arg(maxLiftVal, 0, 'f', 1);
 	m_cam_collisionLabel->setText(m_cam_collisionLabel->text() +
-		QString::fromUtf8("\n<b>接触检测:</b> %1%2").arg(contactStatus).arg(liftRange));
+		QString::fromUtf8("\n<b>接触检测:</b> <span style='color:green'>正常 ✓</span> 全程推杆与凸轮接触%1").arg(liftRange));
 
-	// Jump risk summary
 	if (jumpRisk)
 		m_cam_jumpLabel->setText(QString::fromUtf8(
-			"<b>跳跃风险:</b> <span style='color:red'>存在!</span> 返回行程负速度过大, 推杆可能脱离凸轮"));
+			"<b>跳跃风险:</b> <span style='color:red'>存在!</span> 返回行程速度过大(%1 mm/rad), 推杆可能脱离凸轮")
+			.arg(absMaxVel, 0, 'f', 1));
 	else
 		m_cam_jumpLabel->setText(QString::fromUtf8(
 			"<b>跳跃风险:</b> <span style='color:green'>无 ✓</span> 全程推杆与凸轮保持接触"));

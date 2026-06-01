@@ -5,7 +5,15 @@
 
 #include <TDF_Label.hxx>
 
+enum class CamMotionLaw {
+    Harmonic,      // Simple harmonic — smooth but high accel at ends
+    Cycloidal,     // Zero accel at ends, moderate peak accel
+    ModifiedSine,  // Lowest peak acceleration, industry standard
+    Poly345        // 3-4-5 polynomial, zero accel + zero jerk at ends
+};
+
 class QTabWidget;
+class QComboBox;
 class QDoubleSpinBox;
 class QSpinBox;
 class QPushButton;
@@ -146,6 +154,10 @@ private:
 	QDoubleSpinBox* m_cam_h;
 	QDoubleSpinBox* m_cam_width;
 	QDoubleSpinBox* m_cam_followerLen;
+	QComboBox*      m_cam_motionLaw;
+	QDoubleSpinBox* m_cam_riseAngle;
+	QDoubleSpinBox* m_cam_dwellAngle;
+	QDoubleSpinBox* m_cam_fallAngle;
 	QPushButton*    m_camGenerateBtn;
 	// Analysis labels
 	QLabel* m_cam_typeLabel;

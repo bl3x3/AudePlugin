@@ -26,6 +26,8 @@
     <ClCompile Include="src\Mechanism.cpp" />
     <ClCompile Include="src\moc_Mechanism.cpp" />
     <ClCompile Include="src\MechanismDialog.cpp" />
+    <ClCompile Include="src\MechanismGearGeometry.cpp" />
+    <ClCompile Include="src\MechanismCamProfile.cpp" />
     <ClCompile Include="src\moc_MechanismDialog.cpp" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
