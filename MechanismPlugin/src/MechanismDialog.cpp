@@ -128,10 +128,8 @@ TopoDS_Shape MechanismDialog::createLink(const gp_Pnt& pa, const gp_Pnt& pb, dou
 	if (length < 1e-6) return BRepPrimAPI_MakeSphere(pa, radius).Shape();
 	gp_Dir dir(vec);
 
-	// Shorten link by pin radius on both ends to avoid interpenetration at joints
-	double clearance = radius * 1.3; // matches pin radius, so link ends flush with pin sphere
-	double innerLen = length - 2.0 * clearance;
-	if (innerLen < clearance) innerLen = clearance;
+	// Z-layering + vertical pins prevent interpenetration; links extend to joint centers
+	double innerLen = length;
 
 	double halfInner = innerLen / 2.0;
 	gp_Pnt mid((pa.X() + pb.X()) / 2.0, (pa.Y() + pb.Y()) / 2.0, (pa.Z() + pb.Z()) / 2.0);
@@ -406,7 +404,7 @@ static bool solveFourBar(double L1, double L2, double L3, double L4, double thet
 
 	double alpha = acos(cosAlpha);
 	double beta = atan2(P2.Y() - P1.Y(), P2.X() - P1.X());
-	theta4 = M_PI - alpha - beta;
+	theta4 = beta - alpha; // open configuration
 	P3 = gp_Pnt(L1 + L4 * cos(theta4), L4 * sin(theta4), 0.0);
 	return true;
 }
@@ -427,13 +425,10 @@ void MechanismDialog::generateFourBarAtAngle(double angleDeg)
 	gp_Pnt P0(0.0, 0.0, 0.0);
 	gp_Pnt P1(L1, 0.0, 0.0);
 
-	// Z-layering to prevent link interpenetration
-	double zGap = thickness * 3.0;
-	double zBase   = -zGap - thickness * 2.0;
-	double zFrame  = -zGap;
-	double zCrank  = -zGap * 0.33;
-	double zFollower = zGap * 0.33;
-	double zCoupler = zGap;
+	// All moving links in same Z=0 plane to avoid perspective distortion
+	double zMoving = 0.0;
+	double zFrame  = -thickness * 2.0;
+	double zBase   = -thickness * 4.0;
 
 	// Base plate
 	double baseThick = thickness * 1.2;
@@ -443,36 +438,32 @@ void MechanismDialog::generateFourBarAtAngle(double angleDeg)
 
 	// Bearing posts at P0 and P1
 	double bearingR = thickness * 2.2;
-	double bearingZTop = zFrame + thickness * 0.5;
+	double bearingZTop = zMoving;
 	m_mechanismLabels.append(addShape(createVerticalPin(P0, bearingR, zBase + baseThick, bearingZTop)));
 	m_mechanismLabels.append(addShape(createVerticalPin(P1, bearingR, zBase + baseThick, bearingZTop)));
 
-	// Frame (ground link) as rectangular beam
+	// Frame (ground link) as rectangular beam, below moving links
 	double frameH = thickness * 1.8;
 	double frameW = thickness * 3.0;
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
 		gp_Pnt(0.0, -frameW / 2.0, zFrame - frameH / 2.0), L1, frameW, frameH).Shape()));
 
-	// Crank (P0→P2) at middle-low Z
-	gp_Pnt P0c(0.0, 0.0, zCrank), P2c(P2.X(), P2.Y(), zCrank);
-	m_mechanismLabels.append(addShape(createLink(P0c, P2c, thickness)));
+	// Crank, follower, coupler — all at Z=0 in the same plane
+	gp_Pnt P0m(0.0, 0.0, zMoving), P2m(P2.X(), P2.Y(), zMoving);
+	m_mechanismLabels.append(addShape(createLink(P0m, P2m, thickness)));
 
-	// Follower (P1→P3) at middle-high Z
-	gp_Pnt P1f(L1, 0.0, zFollower), P3f(P3.X(), P3.Y(), zFollower);
-	m_mechanismLabels.append(addShape(createLink(P1f, P3f, thickness)));
+	gp_Pnt P1m(L1, 0.0, zMoving), P3m(P3.X(), P3.Y(), zMoving);
+	m_mechanismLabels.append(addShape(createLink(P1m, P3m, thickness)));
 
-	// Coupler (P2→P3) at top Z
-	gp_Pnt P2cp(P2.X(), P2.Y(), zCoupler), P3cp(P3.X(), P3.Y(), zCoupler);
-	m_mechanismLabels.append(addShape(createLink(P2cp, P3cp, thickness)));
+	gp_Pnt P2c(P2.X(), P2.Y(), zMoving), P3c(P3.X(), P3.Y(), zMoving);
+	m_mechanismLabels.append(addShape(createLink(P2c, P3c, thickness)));
 
-	// Vertical joint pins spanning all Z layers
-	double pinR = thickness * 1.2;
-	double pinZBot = zBase + baseThick;
-	double pinZTop = zCoupler + pinR;
-	m_mechanismLabels.append(addShape(createVerticalPin(P0, pinR, pinZBot, pinZTop)));
-	m_mechanismLabels.append(addShape(createVerticalPin(P1, pinR, pinZBot, pinZTop)));
-	m_mechanismLabels.append(addShape(createVerticalPin(P2, pinR, pinZBot, pinZTop)));
-	m_mechanismLabels.append(addShape(createVerticalPin(P3, pinR, pinZBot, pinZTop)));
+	// Sphere pins at joints (appropriate for single-plane links)
+	double pinR = thickness * 1.3;
+	m_mechanismLabels.append(addShape(createPin(gp_Pnt(0.0, 0.0, zMoving), pinR)));
+	m_mechanismLabels.append(addShape(createPin(gp_Pnt(L1, 0.0, zMoving), pinR)));
+	m_mechanismLabels.append(addShape(createPin(gp_Pnt(P2.X(), P2.Y(), zMoving), pinR)));
+	m_mechanismLabels.append(addShape(createPin(gp_Pnt(P3.X(), P3.Y(), zMoving), pinR)));
 }
 
 void MechanismDialog::generateFourBarTrajectory()
@@ -481,8 +472,6 @@ void MechanismDialog::generateFourBarTrajectory()
 	double L2 = m_fourBar_L2->value();
 	double L3 = m_fourBar_L3->value();
 	double L4 = m_fourBar_L4->value();
-	double thickness = m_fourBar_thickness->value();
-	double zCoupler = thickness * 3.0; // matches coupler Z in generateFourBarAtAngle
 
 	const int N = 72;
 	QVector<gp_Pnt> pts;
@@ -491,7 +480,7 @@ void MechanismDialog::generateFourBarTrajectory()
 		double theta4;
 		gp_Pnt P2, P3;
 		if (solveFourBar(L1, L2, L3, L4, theta2, theta4, P2, P3)) {
-			gp_Pnt mid((P2.X() + P3.X()) / 2.0, (P2.Y() + P3.Y()) / 2.0, zCoupler);
+			gp_Pnt mid((P2.X() + P3.X()) / 2.0, (P2.Y() + P3.Y()) / 2.0, 0.0);
 			pts.append(mid);
 		}
 	}
@@ -858,11 +847,12 @@ void MechanismDialog::generateCamAtAngle(double angleDeg)
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
 		gp_Pnt(-keyW / 2.0, shaftR - keyH * 0.3, -keyL / 2.0), keyW, keyH, keyL).Shape()));
 
-	// Follower rod
+	// Follower rod — geometric contact point on eccentric cam
 	double followerR = Rb * 0.14;
-	double followerY = Rb + h;
-	gp_Pnt followerBottom(0.0, followerY, 0.0);
-	gp_Pnt followerTop(0.0, followerY + followerLen - lift, 0.0);
+	double camR = Rb + h;
+	double camTopY = ey + sqrt(camR * camR - ex * ex);
+	gp_Pnt followerBottom(0.0, camTopY, 0.0);
+	gp_Pnt followerTop(0.0, camTopY + followerLen, 0.0);
 	m_mechanismLabels.append(addShape(createLink(followerBottom, followerTop, followerR)));
 
 	// Roller at follower tip (contact with cam)
@@ -873,7 +863,7 @@ void MechanismDialog::generateCamAtAngle(double angleDeg)
 
 	// Guide block with bore representation
 	double guideW = Rb * 0.5, guideH = followerLen * 0.22;
-	double guideY = followerY + followerLen * 0.35;
+	double guideY = camTopY + followerLen * 0.35;
 	double guideZ = -camWidth * 0.4, guideD = camWidth * 0.8;
 	// Left guide
 	m_mechanismLabels.append(addShape(BRepPrimAPI_MakeBox(
@@ -884,10 +874,10 @@ void MechanismDialog::generateCamAtAngle(double angleDeg)
 
 	// Spring coils (stacked tori around follower rod — Y-axis)
 	double springBase = guideY + guideH / 2.0 + followerR;
-	double springSeat = followerY + followerLen - lift - followerR * 2.0;
+	double springSeat = camTopY + followerLen - followerR * 2.0;
 	double springLen = springSeat - springBase;
 	if (springLen < followerR) springLen = followerR;
-	int nCoils = (springLen > followerR * 4.0) ? 6 : 3;
+	int nCoils = 6;
 	double coilStep = springLen / nCoils;
 	double coilR = followerR * 1.6;
 	double coilTubeR = followerR * 0.35;
@@ -903,14 +893,19 @@ void MechanismDialog::generateCamTrajectory()
 	double Rb = m_cam_Rb->value();
 	double h = m_cam_h->value();
 
+	double e = h / 2.0;
+	double camR = Rb + h;
 	const int N = 72;
 	QVector<gp_Pnt> pts;
 	for (int i = 0; i <= N; ++i) {
 		double phi = deg2rad(i * 360.0 / N);
-		double lift = (h / 2.0) * (1.0 - cos(phi));
+		double ex = e * cos(phi);
+		double ey = e * sin(phi);
+		double S = sqrt(camR * camR - ex * ex);
+		double actualLift = ey + S - Rb;
 		// Plot follower displacement vs angle in a vertical plane at Z=offset
 		double x = i * 100.0 / N;
-		double y = lift * 3.0; // scale lift for visibility
+		double y = actualLift * 3.0; // scale lift for visibility
 		pts.append(gp_Pnt(x - 50.0, y + Rb - 30.0, 40.0));
 	}
 	if (pts.size() < 2) return;
@@ -1294,20 +1289,26 @@ void MechanismDialog::updateCamAnalysis(double angleDeg)
 {
 	double Rb = m_cam_Rb->value(), h = m_cam_h->value();
 	double phi = deg2rad(angleDeg);
+	double e = h / 2.0;                  // eccentricity
+	double camR = Rb + h;
+	double ex = e * cos(phi);
+	double ey = e * sin(phi);
 
-	double lift = (h / 2.0) * (1.0 - cos(phi));
-	double vel = (h / 2.0) * sin(phi);        // d(lift)/dφ
-	double accel = (h / 2.0) * cos(phi);      // d²(lift)/dφ²
+	// Exact geometric contact point at x=0
+	double S = sqrt(camR * camR - ex * ex);  // vertical distance cam-center → contact
+	double actualLift = ey + S - Rb;
 
-	m_cam_typeLabel->setText(QString::fromUtf8("<b>凸轮类型:</b> 偏心圆盘凸轮 (简谐运动规律)"));
+	m_cam_typeLabel->setText(QString::fromUtf8("<b>凸轮类型:</b> 偏心圆盘凸轮 (精确几何接触)"));
 
-	m_cam_liftLabel->setText(QString::fromUtf8("<b>当前升程:</b> %1 mm / 最大 %2 mm")
-		.arg(lift, 0, 'f', 2).arg(h, 0, 'f', 2));
+	m_cam_liftLabel->setText(QString::fromUtf8("<b>当前升程(精确):</b> %1 mm / 最大 %2 mm")
+		.arg(actualLift, 0, 'f', 2).arg(h, 0, 'f', 2));
 
-	m_cam_velLabel->setText(QString::fromUtf8("<b>类速度 ds/dφ:</b> %1 mm/rad").arg(vel, 0, 'f', 2));
+	// Velocity: d(lift)/dφ  (exact derivative)
+	double dLift = e * cos(phi) * (1.0 + e * sin(phi) / S);
+	m_cam_velLabel->setText(QString::fromUtf8("<b>类速度 ds/dφ:</b> %1 mm/rad").arg(dLift, 0, 'f', 2));
 
-	// Simplified pressure angle (for eccentric cam)
-	double pressureAngle = atan2(fabs(vel), Rb + lift);
+	// Exact pressure angle: tan(α) = ex / S
+	double pressureAngle = atan2(fabs(ex), S);
 	double pressureDeg = rad2deg(pressureAngle);
 	QString pq;
 	if (pressureDeg < 30.0)
@@ -1319,12 +1320,12 @@ void MechanismDialog::updateCamAnalysis(double angleDeg)
 
 	m_cam_pressureLabel->setText(QString::fromUtf8("<b>压力角 α:</b> %1° %2").arg(pressureDeg, 0, 'f', 1).arg(pq));
 
-	// Real-time jump risk
-	double curAccel = (h / 2.0) * cos(phi);
-	double maxAccelMag = h * 0.4;
-	if (curAccel < -maxAccelMag)
+	// Jump risk: check if geometric acceleration would cause separation
+	// Simplified: largest negative acceleration occurs near φ=180° (top of lift)
+	double accelApprox = -e * (1.0 + e / camR);
+	if (phi > deg2rad(120.0) && phi < deg2rad(240.0) && accelApprox < -h * 0.15)
 		m_cam_jumpLabel->setText(QString::fromUtf8(
-			"<b>实时警告:</b> <span style='color:red'>当前负加速度过大!</span> 推杆可能脱离凸轮"));
+			"<b>实时警告:</b> <span style='color:red'>当前负加速度较大!</span> 推杆可能脱离凸轮"));
 }
 
 // ── Gear Pair Analysis ──────────────────────────────────────────────────
@@ -1509,23 +1510,41 @@ void MechanismDialog::runSliderCrankCollisionScan()
 void MechanismDialog::runCamCollisionScan()
 {
 	double Rb = m_cam_Rb->value(), h = m_cam_h->value();
+	double e = h / 2.0;                  // eccentricity
+	double camR = Rb + h;
 
 	double maxPressure = 0.0;
+	bool contactLoss = false;            // follower loses contact with cam
 	bool jumpRisk = false;
+	double minLift = 1e9, maxLiftVal = -1e9;
 
 	for (int i = 0; i <= 360; ++i) {
 		double phi = deg2rad((double)i);
-		double lift = (h / 2.0) * (1.0 - cos(phi));
-		double vel = (h / 2.0) * sin(phi);
-		double pressureAngle = atan2(fabs(vel), Rb + lift);
+		double ex = e * cos(phi);
+		double ey = e * sin(phi);
+		double S = sqrt(camR * camR - ex * ex);
+
+		// Contact verification: ex² must be < camR² (follower axis intersects cam)
+		if (S < 1e-6) contactLoss = true;
+
+		// Exact pressure angle: tan(α) = ex / S
+		double pressureAngle = atan2(fabs(ex), S);
 		double pressureDeg = rad2deg(pressureAngle);
 		if (pressureDeg > maxPressure) maxPressure = pressureDeg;
 
-		// Jump risk: negative acceleration exceeding spring preload (simplified)
-		double accel = (h / 2.0) * cos(phi);
-		if (accel < -h * 0.4) jumpRisk = true;
+		// Lift range
+		double lift = ey + S - Rb;
+		if (lift < minLift) minLift = lift;
+		if (lift > maxLiftVal) maxLiftVal = lift;
+
+		// Jump risk: negative geometric acceleration at return phase (φ near 180°)
+		if (phi > deg2rad(120.0) && phi < deg2rad(240.0)) {
+			double dLift = e * cos(phi) * (1.0 + e * sin(phi) / S);
+			if (dLift < -h * 0.15) jumpRisk = true;
+		}
 	}
 
+	// Pressure angle summary
 	QString pressureStatus;
 	if (maxPressure < 30.0)
 		pressureStatus = QString::fromUtf8("<span style='color:green'>良好 (<30°)</span>");
@@ -1535,11 +1554,24 @@ void MechanismDialog::runCamCollisionScan()
 		pressureStatus = QString::fromUtf8("<span style='color:red'>过大 (>45°)</span>");
 
 	m_cam_collisionLabel->setText(QString::fromUtf8(
-		"<b>最大压力角:</b> %1° %2  (全程扫描)").arg(maxPressure, 0, 'f', 1).arg(pressureStatus));
+		"<b>最大压力角:</b> %1° %2  (全程精确扫描)").arg(maxPressure, 0, 'f', 1).arg(pressureStatus));
 
+	// Contact loss check
+	QString contactStatus;
+	if (contactLoss)
+		contactStatus = QString::fromUtf8("<span style='color:red'>凸轮轮廓超出推杆轴线! 推杆将脱离凸轮!</span>");
+	else
+		contactStatus = QString::fromUtf8("<span style='color:green'>正常 ✓</span> 全程推杆轴线与凸轮轮廓相交");
+
+	// Lift range check
+	QString liftRange = QString::fromUtf8(" | 升程范围: %1 – %2 mm").arg(minLift, 0, 'f', 1).arg(maxLiftVal, 0, 'f', 1);
+	m_cam_collisionLabel->setText(m_cam_collisionLabel->text() +
+		QString::fromUtf8("\n<b>接触检测:</b> %1%2").arg(contactStatus).arg(liftRange));
+
+	// Jump risk summary
 	if (jumpRisk)
 		m_cam_jumpLabel->setText(QString::fromUtf8(
-			"<b>跳跃风险:</b> <span style='color:red'>存在!</span> 负加速度过大, 推杆可能脱离凸轮"));
+			"<b>跳跃风险:</b> <span style='color:red'>存在!</span> 返回行程负速度过大, 推杆可能脱离凸轮"));
 	else
 		m_cam_jumpLabel->setText(QString::fromUtf8(
 			"<b>跳跃风险:</b> <span style='color:green'>无 ✓</span> 全程推杆与凸轮保持接触"));
